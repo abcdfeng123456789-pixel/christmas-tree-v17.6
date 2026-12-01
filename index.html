@@ -58,7 +58,7 @@
   </main>
   <dialog id="photo-dialog" aria-label="查看圣诞树照片">
     <img id="large-photo" alt="挂在圣诞树上的照片">
-    <p id="photo-gesture-hint" hidden>再次捏合切换照片，握拳关闭。</p>
+    <p id="photo-gesture-hint" hidden>伸出对应数量的手指切换照片，握拳关闭。</p>
     <form method="dialog"><button>关闭照片</button></form>
   </dialog>
   <script type="module">
@@ -75,7 +75,8 @@
     const hint = document.querySelector('#hint');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const defaultHint = hint.textContent;
-    const cameraHint = '张开手掌散开星光，握拳聚合，移动手掌旋转。拇指和食指捏合看照片。';
+    const cameraHint = '挂上照片后，伸出 1–7 根手指选照片。6 和 7 用双手，握拳关闭。';
+    const photoGestureInstruction = photoGestureHint.textContent;
     const tau = Math.PI * 2;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     let seed = 8126;
@@ -88,7 +89,6 @@
     const particles = [];
     const sky = Array.from({ length: 300 }, () => [random(), random(), random(), random()]);
     const photos = [];
-    let displayedPhoto;
     let photoHits = [];
     let width, height, scale, centerX, centerY, backdrop;
     let angle = 0.32;
@@ -287,13 +287,12 @@
     }
     scatterButton.addEventListener('click', () => setScatter(!scattered));
     function showPhoto(photo) {
-      displayedPhoto = photo;
-      largePhoto.src = photo.src;
+      if (largePhoto.src !== photo.src) largePhoto.src = photo.src;
+      photoGestureHint.textContent = photoGestureInstruction;
       if (!dialog.open) dialog.showModal();
     }
     dialog.addEventListener('close', () => {
       if (dialog.open) return;
-      displayedPhoto = undefined;
       largePhoto.removeAttribute('src');
     });
     canvas.addEventListener('pointerdown', event => {
@@ -344,7 +343,7 @@
       }));
       const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       photos.push(...loaded);
-      const photoAction = video.hidden ? '点击树上的照片放大。' : '点击照片或捏合手指放大。';
+      const photoAction = video.hidden ? '点击树上的照片放大。' : '伸出 1–7 根手指选照片，6 和 7 用双手。';
       if (photos.length === 18) hint.textContent = '已挂满 18 张照片。' + photoAction;
       else if (loaded.length) hint.textContent = '已挂上 ' + loaded.length + ' 张照片。' + photoAction;
       else hint.textContent = '这次没有读到可用的图片。';
@@ -357,13 +356,41 @@
     let stream;
     let cameraFrame;
     let lastVideoTime = -1;
-    let gesture = '';
-    let gestureFrames = 0;
-    let pinchHeld = false;
+    let gesture = null;
+    let gestureStartedAt = 0;
+    let gestureApplied = false;
     let lastHandX;
 
     function landmarkDistance(a, b) {
       return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    }
+
+    function countFingers(points) {
+      const wrist = points[0];
+      const palmLength = landmarkDistance(wrist, points[9]);
+      let count = 0;
+      for (const base of [5, 9, 13, 17]) {
+        const knuckle = points[base];
+        const joint = points[base + 1];
+        const lastJoint = points[base + 2];
+        const tip = points[base + 3];
+        const fingerLength = landmarkDistance(knuckle, joint) + landmarkDistance(joint, lastJoint)
+          + landmarkDistance(lastJoint, tip);
+        if (landmarkDistance(knuckle, tip) > fingerLength * 0.84
+            && landmarkDistance(wrist, tip) > landmarkDistance(wrist, joint) + palmLength * 0.09) count++;
+      }
+      const thumbBase = points[2];
+      const thumbJoint = points[3];
+      const thumbTip = points[4];
+      const indexBase = points[5];
+      const pinkyBase = points[17];
+      const thumbOutward = (thumbTip.x - indexBase.x) * (indexBase.x - pinkyBase.x)
+        + (thumbTip.y - indexBase.y) * (indexBase.y - pinkyBase.y)
+        + (thumbTip.z - indexBase.z) * (indexBase.z - pinkyBase.z);
+      const thumbLength = landmarkDistance(thumbBase, thumbJoint) + landmarkDistance(thumbJoint, thumbTip);
+      if (thumbOutward > landmarkDistance(indexBase, pinkyBase) ** 2 * 0.10
+          && landmarkDistance(thumbBase, thumbTip) > thumbLength * 0.85) count++;
+      return count;
     }
 
     function stopCamera() {
@@ -378,9 +405,8 @@
       cameraButton.textContent = '开启手势';
       lastVideoTime = -1;
       lastHandX = undefined;
-      gesture = '';
-      gestureFrames = 0;
-      pinchHeld = false;
+      gesture = null;
+      gestureApplied = false;
     }
 
     function readHand(now) {
@@ -389,39 +415,39 @@
         if (video.readyState >= 2 && lastVideoTime !== video.currentTime) {
           lastVideoTime = video.currentTime;
           const result = recognizer.recognizeForVideo(video, now);
-          const hand = result.landmarks[0];
-          const detected = result.gestures[0]?.[0];
-          let name = detected?.score > 0.56 ? detected.categoryName : '';
-          const points = result.worldLandmarks?.[0];
-          if (points && name !== 'Closed_Fist') {
-            // Scale fingertip distance by the hand's palm length.
-            const gap = landmarkDistance(points[4], points[8]);
-            const palm = landmarkDistance(points[0], points[9]);
-            const fingerExtended = landmarkDistance(points[0], points[12]) > landmarkDistance(points[0], points[10])
-              || landmarkDistance(points[0], points[16]) > landmarkDistance(points[0], points[14]);
-            if (gap > palm * 0.42) pinchHeld = false;
-            if (gap < palm * 0.28 && fingerExtended) name = 'Pinch';
+          const hands = result.worldLandmarks;
+          let pose = null;
+          if (photos.length && hands.length) {
+            pose = hands.reduce((count, hand) => count + countFingers(hand), 0);
+          } else {
+            const detected = result.gestures[0]?.[0];
+            if (detected?.score > 0.56) pose = detected.categoryName;
           }
-          gestureFrames = name === gesture ? gestureFrames + 1 : 1;
-          gesture = name;
-          if (gestureFrames === 3) {
-            if (gesture === 'Open_Palm' && !dialog.open) setScatter(true);
-            if (gesture === 'Closed_Fist') {
-              pinchHeld = false;
+          if (pose !== gesture) {
+            gesture = pose;
+            gestureStartedAt = now;
+            gestureApplied = false;
+          }
+          const holdTime = typeof pose === 'number' ? 350 : 130;
+          if (pose !== null && !gestureApplied && now - gestureStartedAt >= holdTime) {
+            gestureApplied = true;
+            if (pose === 'Open_Palm') setScatter(true);
+            if (pose === 0 || pose === 'Closed_Fist') {
               if (dialog.open) dialog.close();
               setScatter(false);
             }
-            if (gesture === 'Pinch' && !pinchHeld) {
-              pinchHeld = true;
-              if (photos.length) {
-                const index = dialog.open ? photos.indexOf(displayedPhoto) + 1 : 0;
-                showPhoto(photos[index % photos.length]);
+            if (typeof pose === 'number' && pose >= 1 && pose <= 7) {
+              if (photos[pose - 1]) {
+                showPhoto(photos[pose - 1]);
+                hint.textContent = cameraHint;
               } else {
-                hint.textContent = '先点「挂上照片」选择照片，再用拇指和食指捏合。';
+                const message = '还没有第 ' + pose + ' 张照片。';
+                hint.textContent = message + '可以点「挂上照片」添加。';
+                if (dialog.open) photoGestureHint.textContent = message + photoGestureInstruction;
               }
             }
           }
-          const x = hand?.[9].x;
+          const x = result.landmarks.length === 1 ? result.landmarks[0][9].x : undefined;
           if (!dialog.open && x !== undefined && lastHandX !== undefined) angle -= (x - lastHandX) * 5;
           lastHandX = x;
         }
@@ -459,7 +485,7 @@
           recognizer = await GestureRecognizer.createFromOptions(fileset, {
             baseOptions: { modelAssetPath: model },
             runningMode: 'VIDEO',
-            numHands: 1
+            numHands: 2
           });
         }
         if (!stream) return;
@@ -471,7 +497,7 @@
         photoGestureHint.hidden = false;
         cameraButton.textContent = '关闭手势';
         cameraButton.setAttribute('aria-pressed', 'true');
-        hint.textContent = cameraHint;
+        hint.textContent = photos.length ? cameraHint : '张开手掌散开星光，握拳聚合，移动手掌旋转。挂上照片后可用手指数选图。';
         cameraFrame = requestAnimationFrame(readHand);
       } catch (error) {
         stopCamera();
