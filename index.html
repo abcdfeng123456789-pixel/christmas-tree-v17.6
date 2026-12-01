@@ -58,7 +58,7 @@
   </main>
   <dialog id="photo-dialog" aria-label="查看圣诞树照片">
     <img id="large-photo" alt="挂在圣诞树上的照片">
-    <p id="photo-gesture-hint" hidden>向左或向右挥一下换照片，握拳关闭。</p>
+    <p id="photo-gesture-hint" role="status" hidden>举手停半秒换照片，握拳关闭。</p>
     <form method="dialog"><button>关闭照片</button></form>
   </dialog>
   <script type="module">
@@ -75,7 +75,7 @@
     const hint = document.querySelector('#hint');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const defaultHint = hint.textContent;
-    const cameraHint = '向左或向右挥一下手换照片，停一下再挥。握拳关闭。';
+    const cameraHint = '把手伸进镜头，停半秒换照片。';
     const tau = Math.PI * 2;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     let seed = 8126;
@@ -358,9 +358,9 @@
     let gestureStartedAt = 0;
     let gestureApplied = false;
     let lastHandX;
-    let waveStartX;
-    let waveStartTime = 0;
-    let nextWaveAt = 0;
+    let handSeenAt;
+    let handGoneAt;
+    let waitForHandToLeave = false;
 
     function stopCamera() {
       if (cameraFrame) cancelAnimationFrame(cameraFrame);
@@ -374,8 +374,9 @@
       cameraButton.textContent = '开启手势';
       lastVideoTime = -1;
       lastHandX = undefined;
-      waveStartX = undefined;
-      nextWaveAt = 0;
+      handSeenAt = undefined;
+      handGoneAt = undefined;
+      waitForHandToLeave = false;
       gesture = null;
       gestureApplied = false;
     }
@@ -397,28 +398,41 @@
             gestureApplied = true;
             if (!photos.length && pose === 'Open_Palm') setScatter(true);
             if (pose === 'Closed_Fist') {
-              if (dialog.open) dialog.close();
+              if (dialog.open) {
+                dialog.close();
+                waitForHandToLeave = true;
+              }
               setScatter(false);
             }
           }
           const x = result.landmarks[0]?.[9].x;
-          if (photos.length && x !== undefined && pose !== 'Closed_Fist') {
-            if (waveStartX === undefined || now < nextWaveAt || now - waveStartTime > 650
-                || (lastHandX !== undefined && Math.abs(x - lastHandX) > 0.28)) {
-              waveStartX = x;
-              waveStartTime = now;
-            } else if (Math.abs(x - waveStartX) >= 0.12) {
-              const current = dialog.open ? photos.findIndex(photo => photo.src === largePhoto.src) : -1;
-              showPhoto(photos[(current + 1) % photos.length]);
-              nextWaveAt = now + 650;
-              waveStartX = x;
-              waveStartTime = now;
-            } else if (Math.abs(x - waveStartX) < 0.018) {
-              waveStartTime = now;
+          if (photos.length) {
+            let feedback = cameraHint;
+            if (x === undefined) {
+              handGoneAt ??= now;
+              if (now - handGoneAt >= 240) {
+                handSeenAt = undefined;
+                waitForHandToLeave = false;
+              }
+            } else {
+              handGoneAt = undefined;
+              if (pose === 'Closed_Fist') {
+                handSeenAt = undefined;
+              } else if (!waitForHandToLeave) {
+                handSeenAt ??= now;
+                feedback = '已看到手，保持一下。';
+                if (now - handSeenAt >= 450) {
+                  const current = dialog.open ? photos.findIndex(photo => photo.src === largePhoto.src) : -1;
+                  showPhoto(photos[(current + 1) % photos.length]);
+                  waitForHandToLeave = true;
+                }
+              }
             }
-          } else {
-            waveStartX = undefined;
-            if (!photos.length && x !== undefined && lastHandX !== undefined) angle -= (x - lastHandX) * 5;
+            if (waitForHandToLeave) feedback = '把手移出画面，再举手换下一张。';
+            if (hint.textContent !== feedback) hint.textContent = feedback;
+            if (photoGestureHint.textContent !== feedback) photoGestureHint.textContent = feedback;
+          } else if (x !== undefined && lastHandX !== undefined) {
+            angle -= (x - lastHandX) * 5;
           }
           lastHandX = x;
         }
@@ -468,7 +482,7 @@
         photoGestureHint.hidden = false;
         cameraButton.textContent = '关闭手势';
         cameraButton.setAttribute('aria-pressed', 'true');
-        hint.textContent = photos.length ? cameraHint : '张开手掌散开星光，握拳聚合，移动手掌旋转。挂上照片后可挥手换图。';
+        hint.textContent = photos.length ? cameraHint : '张开手掌散开星光，握拳聚合，移动手掌旋转。挂上照片后可举手换图。';
         cameraFrame = requestAnimationFrame(readHand);
       } catch (error) {
         stopCamera();
