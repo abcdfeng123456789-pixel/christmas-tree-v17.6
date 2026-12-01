@@ -58,7 +58,7 @@
   </main>
   <dialog id="photo-dialog" aria-label="查看圣诞树照片">
     <img id="large-photo" alt="挂在圣诞树上的照片">
-    <p id="photo-gesture-hint" hidden>伸出对应数量的手指切换照片，握拳关闭。</p>
+    <p id="photo-gesture-hint" hidden>向左或向右挥一下换照片，握拳关闭。</p>
     <form method="dialog"><button>关闭照片</button></form>
   </dialog>
   <script type="module">
@@ -75,8 +75,7 @@
     const hint = document.querySelector('#hint');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const defaultHint = hint.textContent;
-    const cameraHint = '挂上照片后，伸出 1–7 根手指选照片。6 和 7 用双手，握拳关闭。';
-    const photoGestureInstruction = photoGestureHint.textContent;
+    const cameraHint = '向左或向右挥一下手换照片，停一下再挥。握拳关闭。';
     const tau = Math.PI * 2;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     let seed = 8126;
@@ -288,7 +287,6 @@
     scatterButton.addEventListener('click', () => setScatter(!scattered));
     function showPhoto(photo) {
       if (largePhoto.src !== photo.src) largePhoto.src = photo.src;
-      photoGestureHint.textContent = photoGestureInstruction;
       if (!dialog.open) dialog.showModal();
     }
     dialog.addEventListener('close', () => {
@@ -343,7 +341,7 @@
       }));
       const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       photos.push(...loaded);
-      const photoAction = video.hidden ? '点击树上的照片放大。' : '伸出 1–7 根手指选照片，6 和 7 用双手。';
+      const photoAction = video.hidden ? '点击树上的照片放大。' : cameraHint;
       if (photos.length === 18) hint.textContent = '已挂满 18 张照片。' + photoAction;
       else if (loaded.length) hint.textContent = '已挂上 ' + loaded.length + ' 张照片。' + photoAction;
       else hint.textContent = '这次没有读到可用的图片。';
@@ -360,38 +358,9 @@
     let gestureStartedAt = 0;
     let gestureApplied = false;
     let lastHandX;
-
-    function landmarkDistance(a, b) {
-      return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-    }
-
-    function countFingers(points) {
-      const wrist = points[0];
-      const palmLength = landmarkDistance(wrist, points[9]);
-      let count = 0;
-      for (const base of [5, 9, 13, 17]) {
-        const knuckle = points[base];
-        const joint = points[base + 1];
-        const lastJoint = points[base + 2];
-        const tip = points[base + 3];
-        const fingerLength = landmarkDistance(knuckle, joint) + landmarkDistance(joint, lastJoint)
-          + landmarkDistance(lastJoint, tip);
-        if (landmarkDistance(knuckle, tip) > fingerLength * 0.84
-            && landmarkDistance(wrist, tip) > landmarkDistance(wrist, joint) + palmLength * 0.09) count++;
-      }
-      const thumbBase = points[2];
-      const thumbJoint = points[3];
-      const thumbTip = points[4];
-      const indexBase = points[5];
-      const pinkyBase = points[17];
-      const thumbOutward = (thumbTip.x - indexBase.x) * (indexBase.x - pinkyBase.x)
-        + (thumbTip.y - indexBase.y) * (indexBase.y - pinkyBase.y)
-        + (thumbTip.z - indexBase.z) * (indexBase.z - pinkyBase.z);
-      const thumbLength = landmarkDistance(thumbBase, thumbJoint) + landmarkDistance(thumbJoint, thumbTip);
-      if (thumbOutward > landmarkDistance(indexBase, pinkyBase) ** 2 * 0.10
-          && landmarkDistance(thumbBase, thumbTip) > thumbLength * 0.85) count++;
-      return count;
-    }
+    let waveStartX;
+    let waveStartTime = 0;
+    let nextWaveAt = 0;
 
     function stopCamera() {
       if (cameraFrame) cancelAnimationFrame(cameraFrame);
@@ -405,6 +374,8 @@
       cameraButton.textContent = '开启手势';
       lastVideoTime = -1;
       lastHandX = undefined;
+      waveStartX = undefined;
+      nextWaveAt = 0;
       gesture = null;
       gestureApplied = false;
     }
@@ -415,40 +386,40 @@
         if (video.readyState >= 2 && lastVideoTime !== video.currentTime) {
           lastVideoTime = video.currentTime;
           const result = recognizer.recognizeForVideo(video, now);
-          const hands = result.worldLandmarks;
-          let pose = null;
-          if (photos.length && hands.length) {
-            pose = hands.reduce((count, hand) => count + countFingers(hand), 0);
-          } else {
-            const detected = result.gestures[0]?.[0];
-            if (detected?.score > 0.56) pose = detected.categoryName;
-          }
+          const detected = result.gestures[0]?.[0];
+          const pose = detected?.score > 0.56 ? detected.categoryName : null;
           if (pose !== gesture) {
             gesture = pose;
             gestureStartedAt = now;
             gestureApplied = false;
           }
-          const holdTime = typeof pose === 'number' ? 350 : 130;
-          if (pose !== null && !gestureApplied && now - gestureStartedAt >= holdTime) {
+          if (pose !== null && !gestureApplied && now - gestureStartedAt >= 160) {
             gestureApplied = true;
-            if (pose === 'Open_Palm') setScatter(true);
-            if (pose === 0 || pose === 'Closed_Fist') {
+            if (!photos.length && pose === 'Open_Palm') setScatter(true);
+            if (pose === 'Closed_Fist') {
               if (dialog.open) dialog.close();
               setScatter(false);
             }
-            if (typeof pose === 'number' && pose >= 1 && pose <= 7) {
-              if (photos[pose - 1]) {
-                showPhoto(photos[pose - 1]);
-                hint.textContent = cameraHint;
-              } else {
-                const message = '还没有第 ' + pose + ' 张照片。';
-                hint.textContent = message + '可以点「挂上照片」添加。';
-                if (dialog.open) photoGestureHint.textContent = message + photoGestureInstruction;
-              }
-            }
           }
-          const x = result.landmarks.length === 1 ? result.landmarks[0][9].x : undefined;
-          if (!dialog.open && x !== undefined && lastHandX !== undefined) angle -= (x - lastHandX) * 5;
+          const x = result.landmarks[0]?.[9].x;
+          if (photos.length && x !== undefined && pose !== 'Closed_Fist') {
+            if (waveStartX === undefined || now < nextWaveAt || now - waveStartTime > 650
+                || (lastHandX !== undefined && Math.abs(x - lastHandX) > 0.28)) {
+              waveStartX = x;
+              waveStartTime = now;
+            } else if (Math.abs(x - waveStartX) >= 0.12) {
+              const current = dialog.open ? photos.findIndex(photo => photo.src === largePhoto.src) : -1;
+              showPhoto(photos[(current + 1) % photos.length]);
+              nextWaveAt = now + 650;
+              waveStartX = x;
+              waveStartTime = now;
+            } else if (Math.abs(x - waveStartX) < 0.018) {
+              waveStartTime = now;
+            }
+          } else {
+            waveStartX = undefined;
+            if (!photos.length && x !== undefined && lastHandX !== undefined) angle -= (x - lastHandX) * 5;
+          }
           lastHandX = x;
         }
         cameraFrame = requestAnimationFrame(readHand);
@@ -485,7 +456,7 @@
           recognizer = await GestureRecognizer.createFromOptions(fileset, {
             baseOptions: { modelAssetPath: model },
             runningMode: 'VIDEO',
-            numHands: 2
+            numHands: 1
           });
         }
         if (!stream) return;
@@ -497,7 +468,7 @@
         photoGestureHint.hidden = false;
         cameraButton.textContent = '关闭手势';
         cameraButton.setAttribute('aria-pressed', 'true');
-        hint.textContent = photos.length ? cameraHint : '张开手掌散开星光，握拳聚合，移动手掌旋转。挂上照片后可用手指数选图。';
+        hint.textContent = photos.length ? cameraHint : '张开手掌散开星光，握拳聚合，移动手掌旋转。挂上照片后可挥手换图。';
         cameraFrame = requestAnimationFrame(readHand);
       } catch (error) {
         stopCamera();
